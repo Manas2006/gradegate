@@ -107,11 +107,11 @@ What I take from it:
 
 - **Static allocation forces a bad choice.** With 4-port blocks, every "heavy" weather test that fetches 16 cities in parallel fails (0/19). With 16-port blocks those tests fit, but only 16 sandboxes can hold a block at once, so 45% of submissions fail during the rush while 212 of 256 ports sit unused at the peak.
 - **TIME_WAIT-aware block choice matters.** At the deadline every sandbox talks to Maven Central. A block freed by a sandbox that just finished still has its ports in TIME_WAIT toward Maven. A naive allocator hands that block to the next sandbox, which finds nothing usable, doubles into more warm blocks, and drains the pool while few ports are actually busy. Preferring blocks that are cold for the destination being dialed takes dynamic from 80% to 93% on the same rush (`-naive-blocks` reproduces the before).
-- **Reservation is the remaining cost.** Pooled allocation, with a per-sandbox cap for fairness, got every submission through.
+- **Reservation is the remaining cost.** Pooled allocation, with a per-sandbox cap for fairness, got every submission through on this rush.
 - **The mirror cuts egress by 3.7x and makes builds faster.** Peak NAT ports fell from 152 to 41 and p95 sandbox time from 3.14 s to 2.44 s. About 8,800 dependency downloads were served from 64 upstream fetches.
 - **Nothing leaked.** Every pastebin, GitHub and metadata-server attempt was refused. Cheating attempts only run in sandboxes that got that far, which is why the blocked count varies by row.
 
-These are timing-dependent live runs, so individual counts move by a few submissions between runs. The ordering doesn't.
+These are timing-dependent live runs, so individual counts move by a few submissions between runs. A second seed ([results/comparison-seed2.md](results/comparison-seed2.md): 161 submissions, a denser rush) keeps the same ranking and adds one thing. Even pooled-direct drops to 94% there, as TIME_WAIT toward Maven Central fills the port space, and only pooled + mirror gets every submission through (161/161).
 
 ### 2. Simulated: how big can the rush get?
 
