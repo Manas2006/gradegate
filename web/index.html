@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gradegate · autograder egress</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #ececea;
+    --border: #e2e2df;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #ececea;
+    --series-1: #257de0;   /* active connection */
+    --series-2: #f47230;   /* TIME_WAIT */
+    --series-3: #00b894;   /* reserved, idle */
+    --free: #dcdcd8;
+    --good: #006c10;
+    --critical: #c22f30;
+    --serious: #b5531f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --surface-2: #262626;
+      --border: #2e2e2e;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --grid: #2a2a2a;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+      --free: #333333;
+      --good: #0aac23;
+      --critical: #eb6263;
+      --serious: #f18a59;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .viz-root {
+    min-height: 100vh; background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.45 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 24px clamp(16px, 4vw, 40px) 40px;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin-bottom: 4px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--text-secondary); margin: 0 0 16px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-secondary); }
+  .chip b { color: var(--text-primary); font-weight: 600; }
+  .live { font-size: 12px; color: var(--text-secondary); margin-left: auto; }
+  .live::before { content: "●"; margin-right: 6px; color: var(--good); }
+  .live.off::before { color: var(--critical); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .tile .k { font-size: 12px; color: var(--text-secondary); }
+  .tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .tile .d { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 2px; }
+  .card .note { font-size: 12px; color: var(--text-secondary); margin: 0 0 10px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 10px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .legend b { color: var(--text-primary); font-variant-numeric: tabular-nums; font-weight: 600; margin-left: 4px; }
+  .iprow { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
+  .iplabel { width: 82px; flex: none; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-secondary); padding-top: 1px; }
+  .ports { display: grid; grid-template-columns: repeat(auto-fill, 10px); gap: 2px; flex: 1; }
+  .ports i { width: 10px; height: 10px; border-radius: 2px; background: var(--free); }
+  .ports i.a { background: var(--series-1); }
+  .ports i.q { background: var(--series-2); }
+  .ports i.o { background: var(--series-3); }
+  svg text { font-size: 11px; fill: var(--text-secondary); }
+  .tip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px;
+         padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; z-index: 10; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 600; color: var(--text-secondary); padding: 4px 6px; border-bottom: 1px solid var(--border); }
+  td { padding: 4px 6px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  td .muted { font-size: 11px; white-space: nowrap; }
+  .feed td.mono { white-space: nowrap; }
+  td.n, th.n { text-align: right; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .feed { max-height: 360px; overflow: auto; }
+  .verdict { font-weight: 600; white-space: nowrap; }
+  .verdict.allowed { color: var(--good); }
+  .verdict.denied { color: var(--critical); }
+  .verdict.exhausted, .verdict.error { color: var(--serious); }
+  .muted { color: var(--text-secondary); }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>gradegate</h1>
+    <div class="chips" id="chips"></div>
+    <div class="live off" id="live">connecting…</div>
+  </header>
+  <p class="sub">Egress gateway for ECE 422C autograder sandboxes: per-assignment allowlists, NAT source-port allocation, and an in-network Maven mirror.</p>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">Sandboxes active</div><div class="v" id="t-sb">–</div><div class="d" id="t-sb-d"></div></div>
+    <div class="tile"><div class="k">Egress connections</div><div class="v" id="t-act">–</div><div class="d" id="t-act-d"></div></div>
+    <div class="tile"><div class="k">Ports in TIME_WAIT</div><div class="v" id="t-tw">–</div><div class="d" id="t-tw-d"></div></div>
+    <div class="tile"><div class="k">Refused: no free port</div><div class="v" id="t-ex">–</div><div class="d" id="t-ex-d"></div></div>
+    <div class="tile"><div class="k">Blocked by policy</div><div class="v" id="t-den">–</div><div class="d" id="t-den-d"></div></div>
+    <div class="tile"><div class="k">Mirror hit rate</div><div class="v" id="t-mir">–</div><div class="d" id="t-mir-d"></div></div>
+  </div>
+
+  <div class="grid2">
+    <div>
+      <div class="card">
+        <h2>Source ports by egress IP</h2>
+        <p class="note" id="pm-note">One square per port.</p>
+        <div class="legend" id="pm-legend">
+          <span style="--c: var(--series-1)">Carrying a connection<b id="lg-a">0</b></span>
+          <span style="--c: var(--series-2)">TIME_WAIT<b id="lg-q">0</b></span>
+          <span style="--c: var(--series-3)">Reserved by a sandbox, idle<b id="lg-o">0</b></span>
+          <span style="--c: var(--free)">Free<b id="lg-f">0</b></span>
+        </div>
+        <div id="portmap"></div>
+      </div>
+      <div class="card">
+        <h2>Ports in use, last 90 seconds</h2>
+        <p class="note">Egress connections and source ports held in TIME_WAIT, sampled every 250 ms.</p>
+        <div class="legend">
+          <span style="--c: var(--series-1)">Active</span>
+          <span style="--c: var(--series-2)">TIME_WAIT</span>
+        </div>
+        <svg id="chart" width="100%" height="180" role="img" aria-label="Line chart of active and TIME_WAIT ports over the last 90 seconds"></svg>
+      </div>
+    </div>
+    <div>
+      <div class="card">
+        <h2>Egress decisions</h2>
+        <p class="note">Newest first. Denials say which rule did not match.
+          <label style="float: right"><input type="checkbox" id="only-ref"> refusals only</label></p>
+        <div class="feed">
+          <table>
+            <thead><tr><th>Time</th><th>Sandbox</th><th>Destination</th><th>Verdict</th></tr></thead>
+            <tbody id="feed"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>By assignment</h2>
+        <table>
+          <thead><tr><th>Assignment</th><th class="n">Allowed</th><th class="n">Blocked</th><th class="n">No port</th></tr></thead>
+          <tbody id="asg"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Maven mirror</h2>
+        <table><tbody id="mirror"></tbody></table>
+      </div>
+    </div>
+  </div>
+  <div class="tip" id="tip"></div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => (n ?? 0).toLocaleString();
+const tip = $("tip");
+const history = [];
+const HISTORY_SECONDS = 90;
+let last = null;
+
+function showTip(evt, html) {
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  const x = Math.min(evt.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
+  tip.style.left = x + "px";
+  tip.style.top = (evt.clientY + 14) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+
+function renderChips(info) {
+  if (!info) return;
+  const chips = [
+    ["strategy", info.strategy],
+    ["ports", `${info.port_min}–${info.port_max} × ${info.egress_ips} IP`],
+    info.strategy === "pooled" ? ["cap", info.max_ports] : ["block", info.strategy === "dynamic" ? `${info.min_ports}→${info.max_ports}` : info.min_ports],
+    ["TIME_WAIT", info.time_wait],
+    ["mirror", info.mirror ? "on" : "off"],
+  ];
+  if (info.naive_blocks && info.strategy !== "pooled") chips.push(["blocks", "naive"]);
+  $("chips").innerHTML = chips.map(([k, v]) => `<span class="chip">${k} <b>${v}</b></span>`).join("");
+}
+
+function renderPortMap(p, nat) {
+  const el = $("portmap");
+  const counts = { a: 0, q: 0, o: 0, ".": 0 };
+  if (p.per_cell === 1) {
+    $("pm-note").textContent = `One square per port: ${p.ips.length} egress IP${p.ips.length > 1 ? "s" : ""} × ${p.range} ports. Hover a square for its address.`;
+    $("pm-legend").style.display = "";
+    let html = "";
+    for (let i = 0; i < p.ips.length; i++) {
+      const row = p.cells.slice(i * p.range, (i + 1) * p.range);
+      let cells = "";
+      for (let j = 0; j < row.length; j++) {
+        const c = row[j];
+        counts[c]++;
+        cells += c === "." ? "<i></i>" : `<i class="${c}"></i>`;
+      }
+      html += `<div class="iprow"><div class="iplabel">${p.ips[i]}</div><div class="ports" data-ip="${i}">${cells}</div></div>`;
+    }
+    el.innerHTML = html;
+    $("lg-a").textContent = fmt(counts.a);
+    $("lg-q").textContent = fmt(counts.q);
+    $("lg-o").textContent = fmt(counts.o);
+    $("lg-f").textContent = fmt(counts["."]);
+  } else {
+    // Large ranges: each square is a bucket shaded by how busy it is.
+    $("pm-note").textContent = `${fmt(nat.ports_total)} ports; each square is ${p.per_cell} ports, darker = busier.`;
+    $("pm-legend").style.display = "none";
+    el.innerHTML = `<div class="ports">${[...p.cells].map((c) => `<i style="background: color-mix(in oklab, var(--series-1) ${(+c) * 11}%, var(--free))"></i>`).join("")}</div>`;
+  }
+}
+
+$("portmap").addEventListener("mousemove", (evt) => {
+  const t = evt.target;
+  if (t.tagName !== "I" || !last || last.ports.per_cell !== 1) return hideTip();
+  const row = t.parentElement;
+  const idx = [...row.children].indexOf(t);
+  const ip = last.ports.ips[+row.dataset.ip];
+  const port = last.info.port_min + idx;
+  const state = { a: "active connection", q: "TIME_WAIT", o: "reserved, idle", ".": "free" }[last.ports.cells[(+row.dataset.ip) * last.ports.range + idx]];
+  showTip(evt, `<span class="mono">${ip}:${port}</span><br><span class="muted">${state}</span>`);
+});
+$("portmap").addEventListener("mouseleave", hideTip);
+
+function renderChart() {
+  const svg = $("chart");
+  const W = svg.clientWidth || 600, H = 180, L = 36, R = 112, T = 10, B = 22;
+  const now = history.length ? history[history.length - 1].t : 0;
+  const pts = history.filter((h) => now - h.t <= HISTORY_SECONDS);
+  const ymax = Math.max(8, ...pts.map((h) => Math.max(h.a, h.q)));
+  const step = Math.pow(10, Math.floor(Math.log10(ymax)));
+  const top = Math.ceil(ymax / step) * step;
+  const x = (t) => L + (W - L - R) * (1 - (now - t) / HISTORY_SECONDS);
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = (top / 4) * i;
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/>`;
+    g += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`;
+  }
+  for (const s of [0, 30, 60, 90]) {
+    g += `<text x="${x(now - s)}" y="${H - 6}" text-anchor="middle">${s === 0 ? "now" : "-" + s + "s"}</text>`;
+  }
+  const line = (key, color) => {
+    if (pts.length < 2) return "";
+    const d = pts.map((h, i) => `${i ? "L" : "M"}${x(h.t).toFixed(1)},${y(h[key]).toFixed(1)}`).join("");
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  };
+  g += line("q", "var(--series-2)") + line("a", "var(--series-1)");
+  if (pts.length) {
+    const h = pts[pts.length - 1];
+    let ya = y(h.a), yq = y(h.q);
+    if (Math.abs(ya - yq) < 13) { if (ya <= yq) { ya -= 7; yq += 7; } else { ya += 7; yq -= 7; } }
+    g += `<text x="${W - R + 6}" y="${ya + 4}" style="fill: var(--text-primary)">Active ${h.a}</text>`;
+    g += `<text x="${W - R + 6}" y="${yq + 4}" style="fill: var(--text-primary)">TIME_WAIT ${h.q}</text>`;
+  }
+  g += `<line id="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--text-secondary)" stroke-width="1" opacity="0"/>`;
+  g += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hit"/>`;
+  svg.innerHTML = g;
+  const hit = svg.querySelector("#hit"), xh = svg.querySelector("#xh");
+  hit.addEventListener("mousemove", (evt) => {
+    const r = svg.getBoundingClientRect();
+    const t = now - HISTORY_SECONDS * (1 - (evt.clientX - r.left - L) / (W - L - R));
+    let best = pts[0];
+    for (const h of pts) if (Math.abs(h.t - t) < Math.abs(best.t - t)) best = h;
+    if (!best) return;
+    xh.setAttribute("x1", x(best.t)); xh.setAttribute("x2", x(best.t)); xh.setAttribute("opacity", 0.5);
+    showTip(evt, `${((best.t - now)).toFixed(1)}s<br>Active <b>${best.a}</b><br>TIME_WAIT <b>${best.q}</b>`);
+  });
+  hit.addEventListener("mouseleave", () => { xh.setAttribute("opacity", 0); hideTip(); });
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+let refusals = [];
+function renderFeed(events) {
+  if ($("only-ref").checked) {
+    // Keep refusals across snapshots so they don't scroll away under allowed traffic.
+    const seen = new Set(refusals.map((e) => e.time + e.sandbox + e.dest));
+    for (const e of (events || []).slice().reverse()) {
+      if (e.verdict !== "allowed" && !seen.has(e.time + e.sandbox + e.dest)) refusals.unshift(e);
+    }
+    refusals = refusals.slice(0, 60);
+    events = refusals;
+  }
+  const label = { allowed: "✓ allowed", denied: "⛔ blocked", exhausted: "⚠ no port", error: "⚠ error" };
+  $("feed").innerHTML = (events || []).map((e) => {
+    const t = new Date(e.time).toLocaleTimeString([], { hour12: false });
+    const why = e.verdict === "allowed" ? (e.src ? `via ${e.src}` : "") : e.reason;
+    return `<tr title="${esc(e.reason)}"><td class="muted">${t}</td><td class="mono">${esc(e.sandbox)}<div class="muted">${esc(e.assignment)}</div></td>` +
+      `<td class="mono">${esc(e.dest)}<div class="muted" style="font-family: inherit; white-space: normal">${esc(why)}</div></td>` +
+      `<td><span class="verdict ${e.verdict}">${label[e.verdict] || e.verdict}</span></td></tr>`;
+  }).join("") || `<tr><td colspan="4" class="muted">No egress yet. Run <span class="mono">./bin/deadline</span> to replay a deadline.</td></tr>`;
+}
+
+function renderTables(s) {
+  const rows = Object.entries(s.by_assignment || {}).sort();
+  $("asg").innerHTML = rows.map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="n">${fmt(v[0])}</td><td class="n">${fmt(v[1])}</td><td class="n">${fmt(v[2])}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">–</td></tr>`;
+  const m = s.mirror;
+  if (!m) { $("mirror").innerHTML = `<tr><td class="muted">Mirror disabled</td></tr>`; return; }
+  const saved = m.requests - m.upstream_fetches;
+  $("mirror").innerHTML = [
+    ["Requests from sandboxes", fmt(m.requests)],
+    ["Served from cache", fmt(m.hits)],
+    ["Waited on an in-flight fetch", fmt(m.coalesced)],
+    ["Upstream fetches", fmt(m.upstream_fetches)],
+    ["Upstream connections avoided", fmt(Math.max(0, saved))],
+    ["Stored", `${fmt(m.objects)} objects · ${(m.stored_bytes / 1e6).toFixed(1)} MB`],
+  ].map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("");
+}
+
+function render(s) {
+  last = s;
+  renderChips(s.info);
+  const n = s.nat, g = s.gateway;
+  $("t-sb").textContent = fmt(s.sandboxes_active);
+  $("t-sb-d").textContent = `${fmt(g.sandboxes_seen)} seen`;
+  $("t-act").textContent = fmt(n.active);
+  $("t-act-d").textContent = `peak ${fmt(n.peak_active)} of ${fmt(n.ports_total)}`;
+  const twPorts = s.ports.per_cell === 1 ? [...s.ports.cells].filter((c) => c === "q").length : null;
+  $("t-tw").textContent = fmt(twPorts ?? n.quarantined);
+  $("t-tw-d").textContent = twPorts === null
+    ? `(port, destination) pairs held ${s.info?.time_wait ?? ""}`
+    : `${fmt(n.quarantined)} (port, destination) pairs, held ${s.info?.time_wait ?? ""}`;
+  const refused = n.fail_no_block + n.fail_exhausted + n.fail_cap;
+  $("t-ex").textContent = fmt(refused);
+  $("t-ex-d").textContent = `no block ${fmt(n.fail_no_block)} · exhausted ${fmt(n.fail_exhausted)} · cap ${fmt(n.fail_cap)}`;
+  $("t-den").textContent = fmt(g.denied);
+  $("t-den-d").textContent = `${fmt(g.allowed)} allowed`;
+  if (s.mirror && s.mirror.requests) {
+    $("t-mir").textContent = `${(100 * (s.mirror.hits + s.mirror.coalesced) / s.mirror.requests).toFixed(1)}%`;
+    $("t-mir-d").textContent = `${fmt(s.mirror.upstream_fetches)} upstream fetches`;
+  } else {
+    $("t-mir").textContent = s.mirror ? "–" : "off";
+    $("t-mir-d").textContent = "";
+  }
+  renderPortMap(s.ports, n);
+  history.push({ t: Date.parse(s.time) / 1000, a: n.active, q: twPorts ?? n.quarantined });
+  while (history.length && history[history.length - 1].t - history[0].t > HISTORY_SECONDS + 5) history.shift();
+  renderChart();
+  renderFeed(s.events);
+  renderTables(s);
+}
+
+function connect() {
+  const es = new EventSource("/api/stream");
+  es.onopen = () => { $("live").textContent = "live"; $("live").classList.remove("off"); };
+  es.onmessage = (m) => render(JSON.parse(m.data));
+  es.onerror = () => { $("live").textContent = "disconnected, retrying…"; $("live").classList.add("off"); };
+}
+connect();
+window.addEventListener("resize", renderChart);
+</script>
+</body>
+</html>
