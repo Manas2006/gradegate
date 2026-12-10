@@ -78,7 +78,11 @@ type Config struct {
 	MinPorts int           // block size: static reservation and dynamic starting size
 	MaxPorts int           // dynamic cap on owned ports; pooled cap on concurrent connections (0 = none)
 	TimeWait time.Duration // quarantine for a (source, destination) pair after close
-	Now      func() time.Time
+	// NaiveBlocks makes static/dynamic hand out the next free block without
+	// looking at TIME_WAIT. By default the allocator prefers blocks whose
+	// ports are cold for the destination being dialed (see grow).
+	NaiveBlocks bool
+	Now         func() time.Time
 }
 
 // Mapping is one translated connection: sandbox -> Src -> Dst.
@@ -267,16 +271,45 @@ func (a *Allocator) maybeDropDst(d netip.AddrPort, s *dstState) {
 }
 
 // grow reserves up to n more blocks for sb and returns how many it got.
-func (a *Allocator) grow(sandbox string, sb *sandboxState, n int) int {
+//
+// Block choice matters at a deadline. Every sandbox talks to the same few
+// destinations, so a block freed by a sandbox that just finished still has
+// its ports in TIME_WAIT toward Maven Central. A naive allocator hands that
+// block to the next sandbox, which finds nothing usable, doubles into more
+// warm blocks, and drains the pool while few ports are actually in use.
+// Unless NaiveBlocks is set, grow first looks for blocks with no busy port
+// toward d, then for blocks with at least one free port, and never reserves
+// a block with nothing usable toward d (that would only hoard ports other
+// sandboxes could use for other destinations).
+func (a *Allocator) grow(sandbox string, sb *sandboxState, n int, d *dstState) int {
 	got := 0
 	total := len(a.blockOwner)
-	for i := 0; i < total && got < n; i++ {
-		b := (a.blockCursor + i) % total
-		if a.blockOwner[b] == "" {
-			a.blockOwner[b] = sandbox
-			sb.blocks = append(sb.blocks, b)
-			got++
-			a.blockCursor = (b + 1) % total
+	take := func(b int) {
+		a.blockOwner[b] = sandbox
+		sb.blocks = append(sb.blocks, b)
+		got++
+		a.blockCursor = (b + 1) % total
+	}
+	if !a.cfg.NaiveBlocks && d != nil {
+		for pass := 0; pass < 2 && got < n; pass++ {
+			for i := 0; i < total && got < n; i++ {
+				b := (a.blockCursor + i) % total
+				if a.blockOwner[b] != "" {
+					continue
+				}
+				busy := a.busyInBlock(b, d)
+				if (pass == 0 && busy == 0) || (pass == 1 && busy < a.blockSize) {
+					take(b)
+				}
+			}
+		}
+	}
+	if a.cfg.NaiveBlocks || d == nil {
+		for i := 0; i < total && got < n; i++ {
+			b := (a.blockCursor + i) % total
+			if a.blockOwner[b] == "" {
+				take(b)
+			}
 		}
 	}
 	a.st.BlocksOwned += got
@@ -284,6 +317,17 @@ func (a *Allocator) grow(sandbox string, sb *sandboxState, n int) int {
 		a.st.PeakBlocksOwned = a.st.BlocksOwned
 	}
 	return got
+}
+
+func (a *Allocator) busyInBlock(b int, d *dstState) int {
+	base := a.blockBase(b)
+	busy := 0
+	for i := 0; i < a.blockSize; i++ {
+		if d.isBusy(base + i) {
+			busy++
+		}
+	}
+	return busy
 }
 
 func (a *Allocator) findInBlocks(sb *sandboxState, s *dstState) (int, bool) {
@@ -341,7 +385,7 @@ func (a *Allocator) Allocate(sandbox string, dst netip.AddrPort) (Mapping, error
 	var idx int
 	switch a.cfg.Strategy {
 	case Static, Dynamic:
-		if len(sb.blocks) == 0 && a.grow(sandbox, sb, 1) == 0 {
+		if len(sb.blocks) == 0 && a.grow(sandbox, sb, 1, s) == 0 {
 			a.st.FailNoBlock++
 			a.maybeDropDst(dst, s)
 			return Mapping{}, ErrNoBlock
@@ -369,7 +413,7 @@ func (a *Allocator) Allocate(sandbox string, dst netip.AddrPort) (Mapping, error
 			if len(sb.blocks)+want > maxBlocks {
 				want = maxBlocks - len(sb.blocks)
 			}
-			if a.grow(sandbox, sb, want) == 0 {
+			if a.grow(sandbox, sb, want, s) == 0 {
 				a.st.FailExhausted++
 				a.maybeDropDst(dst, s)
 				return Mapping{}, ErrExhausted
@@ -420,6 +464,9 @@ func (a *Allocator) finish(m Mapping, hold time.Duration, kernel bool) {
 	if sb := a.sandboxes[m.Sandbox]; sb != nil {
 		sb.active--
 		sb.lastActive = now
+		if a.cfg.Strategy == Dynamic {
+			a.shrink(m.Sandbox, sb, m.idx)
+		}
 	}
 	if hold > 0 {
 		s.quar = append(s.quar, quarEntry{idx: m.idx, until: now.Add(hold)})
@@ -429,6 +476,46 @@ func (a *Allocator) finish(m Mapping, hold time.Duration, kernel bool) {
 		s.clear(m.idx)
 	}
 	a.maybeDropDst(m.Dst, s)
+}
+
+// blockOf maps a global port index back to its block number, or -1 for the
+// leftover ports at the end of a range that do not fill a whole block.
+func (a *Allocator) blockOf(idx int) int {
+	ip := idx / a.rangeSize
+	k := (idx % a.rangeSize) / a.blockSize
+	if k >= a.blocksPerIP {
+		return -1
+	}
+	return k*len(a.cfg.IPs) + ip
+}
+
+// shrink gives a burst block back as soon as none of its ports carries a
+// live connection, so a sandbox that briefly needed 16 ports does not keep
+// them for the rest of its run. The sandbox always keeps one block.
+// Quarantined ports stay busy in their destinations' bitsets, so handing
+// the block to someone else cannot break TIME_WAIT.
+func (a *Allocator) shrink(sandbox string, sb *sandboxState, idx int) {
+	if len(sb.blocks) <= 1 {
+		return
+	}
+	b := a.blockOf(idx)
+	if b < 0 || a.blockOwner[b] != sandbox {
+		return
+	}
+	base := a.blockBase(b)
+	for i := 0; i < a.blockSize; i++ {
+		if a.portActive[base+i] > 0 {
+			return
+		}
+	}
+	for i, ob := range sb.blocks {
+		if ob == b {
+			sb.blocks = append(sb.blocks[:i], sb.blocks[i+1:]...)
+			break
+		}
+	}
+	a.blockOwner[b] = ""
+	a.st.BlocksOwned--
 }
 
 // Release returns a mapping after its connection closed. The pair stays

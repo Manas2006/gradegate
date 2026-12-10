@@ -93,6 +93,37 @@ func TestDynamicDoublesUpToCap(t *testing.T) {
 	}
 }
 
+func TestDynamicShrinksAfterBurst(t *testing.T) {
+	a, _ := newAlloc(t, Config{IPs: []netip.Addr{ip1}, PortMin: 1000, PortMax: 1063, Strategy: Dynamic, MinPorts: 2, MaxPorts: 8})
+	var ms []Mapping
+	for i := 0; i < 8; i++ {
+		m, err := a.Allocate("s1", dstA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms = append(ms, m)
+	}
+	for _, m := range ms {
+		a.Release(m)
+	}
+	if got := a.Stats().BlocksOwned; got != 1 {
+		t.Fatalf("blocks owned after burst = %d, want 1 (burst blocks returned)", got)
+	}
+}
+
+func TestDynamicEndReturnsBlocks(t *testing.T) {
+	a, _ := newAlloc(t, Config{IPs: []netip.Addr{ip1}, PortMin: 1000, PortMax: 1063, Strategy: Dynamic, MinPorts: 2, MaxPorts: 8})
+	for i := 0; i < 8; i++ {
+		if _, err := a.Allocate("s1", dstA); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.EndSandbox("s1")
+	if got := a.Stats().BlocksOwned; got != 0 {
+		t.Fatalf("blocks owned after end = %d, want 0", got)
+	}
+}
+
 func TestPooledCapAndExhaustion(t *testing.T) {
 	a, _ := newAlloc(t, Config{IPs: []netip.Addr{ip1, ip2}, PortMin: 1000, PortMax: 1001, Strategy: Pooled, MaxPorts: 3})
 	for i := 0; i < 3; i++ {
@@ -130,6 +161,34 @@ func TestTimeWaitQuarantinePerDestination(t *testing.T) {
 	clk.Advance(2 * time.Second)
 	if _, err := a.Allocate("s1", dstA); err != nil {
 		t.Fatalf("after TIME_WAIT: %v", err)
+	}
+}
+
+func TestBlockChoiceAvoidsTimeWait(t *testing.T) {
+	// Two blocks of 2 ports. s1 uses block A toward dstA and ends; its ports
+	// sit in TIME_WAIT toward dstA. s2 wants dstA: the quarantine-aware
+	// allocator gives it the cold block B, the naive one gives it warm A and
+	// it has to grow into B anyway.
+	for _, naive := range []bool{false, true} {
+		a, _ := newAlloc(t, Config{IPs: []netip.Addr{ip1}, PortMin: 1000, PortMax: 1003, Strategy: Dynamic,
+			MinPorts: 2, MaxPorts: 4, TimeWait: time.Minute, NaiveBlocks: naive})
+		m1, _ := a.Allocate("s1", dstA)
+		m2, _ := a.Allocate("s1", dstA)
+		a.Release(m1)
+		a.Release(m2)
+		a.EndSandbox("s1")
+		a.Allocate("s0", dstB) // move the cursor back over block A
+		a.EndSandbox("s0")
+		if _, err := a.Allocate("s2", dstA); err != nil {
+			t.Fatalf("naive=%v: %v", naive, err)
+		}
+		want := 1
+		if naive {
+			want = 2
+		}
+		if got := a.Stats().BlocksOwned; got != want {
+			t.Errorf("naive=%v: s2 owns %d blocks, want %d", naive, got, want)
+		}
 	}
 }
 
