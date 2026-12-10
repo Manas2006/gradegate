@@ -27,7 +27,7 @@ type DeadlineCurve struct {
 	Students    int
 	Window      time.Duration
 	TailShare   float64 // share of first submissions in the last 10% of the window (default 0.5)
-	ResubmitP   float64 // chance of another attempt after each one (default 0.4)
+	ResubmitP   float64 // chance of another attempt after each one (0 = no resubmits)
 	MaxAttempts int     // default 3
 	Seed        int64
 }
@@ -38,7 +38,7 @@ func (c DeadlineCurve) Generate() []Submission {
 		c.TailShare = 0.5
 	}
 	if c.ResubmitP < 0 || c.ResubmitP >= 1 {
-		c.ResubmitP = 0.4
+		c.ResubmitP = 0
 	}
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = 3
