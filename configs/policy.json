@@ -1,0 +1,22 @@
+{
+  "common": [
+    {"host": "repo.maven.apache.org", "ports": [443]}
+  ],
+  "assignments": {
+    "a2-wordle": {
+      "description": "Mastermind + Wordle game family; black-box stdin/stdout tests, no network",
+      "allow": []
+    },
+    "a3-minispotify": {
+      "description": "Legacy MusicService refactor; graded with mvn test against hidden JUnit 5 tests, no network",
+      "allow": []
+    },
+    "project-weather": {
+      "description": "Semester project: weather app; tests exercise the Open-Meteo forecast API",
+      "allow": [
+        {"host": "api.open-meteo.com", "ports": [443]},
+        {"host": "geocoding-api.open-meteo.com", "ports": [443]}
+      ]
+    }
+  }
+}
