@@ -127,6 +127,7 @@ These are timing-dependent live runs, so individual counts move by a few submiss
 - **For one course, one NAT IP is plenty under any strategy.** The design questions only bite at platform scale.
 - **At scale, per-sandbox reservation is what runs out, not ports.** Static 64-port blocks fit at most 1,008 sandboxes per IP no matter how idle they are. At 100k students that's 11 IPs for static against 1 for pooled.
 - **The mirror is the biggest single lever**: 10x to 15x fewer NAT ports at peak once you're past one course's scale.
+- **TIME_WAIT is what makes the mirror necessary, not just nice.** With the older 120 s default, pooled allocation at 100k students fails 2% of submissions on one IP and needs a second. Ports parked in TIME_WAIT toward Maven Central pile up, because every build talks to the same destination. With the mirror, it stays at one IP.
 - At real scale the TIME_WAIT-aware block choice made no difference (identical rows in [results/natbench-tw30.md](results/natbench-tw30.md)). It matters when the port space is tight relative to churn, as in the live demo, not when reservation is the binding limit.
 
 Full tables: [results/comparison.md](results/comparison.md), [results/natbench-tw30.md](results/natbench-tw30.md), [results/natbench-tw120.md](results/natbench-tw120.md) (the older 120 s TIME_WAIT default).
